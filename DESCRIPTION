@@ -1,0 +1,28 @@
+Package: lbisginfer
+Type: Package
+Title: Downstream Inference with List-Powered BISG Probabilities
+Version: 0.1.0
+Authors@R: person("Noah", "Dasanaike", role = c("aut", "cre"))
+Description: Estimation of group-level quantities from the individual group
+    probabilities of list-powered BISG (lBISG). For ecological inference, the
+    composition of each unit is the average lBISG probability of each group,
+    and principal components of the name embeddings that lBISG uses, averaged
+    over the members of each group with the lBISG probabilities as weights,
+    serve as group covariates. The expected rate of each group follows a
+    ridge-penalized logistic model under coarsening at random (McCartan and
+    Kuriwaki 2025). The standard errors are obtained from the influence
+    function and can be clustered, and omitted-variable sensitivity bounds
+    follow McCartan and Kuriwaki. The inputs are the outputs of the lBISG
+    functions of the package 'wru' (branch 'lbisg').
+License: MIT + file LICENSE
+Encoding: UTF-8
+Depends: R (>= 4.1)
+Imports:
+    bases,
+    stats,
+    utils
+Suggests:
+    wru,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+RoxygenNote: 7.2.3

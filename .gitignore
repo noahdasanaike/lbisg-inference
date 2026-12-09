@@ -1,0 +1,10 @@
+.Rproj.user
+.Rhistory
+.RData
+*.Rcheck/
+*.tar.gz
+# never commit data
+*.csv
+*.parquet
+*.npy
+*.rds

@@ -1,0 +1,372 @@
+#' Ecological inference with lBISG probabilities and name covariates
+#'
+#' Estimates the rate of an outcome in each group from the outcome shares of
+#' units, using the individual lBISG probabilities for the composition of each
+#' unit and the names of the members of each group as covariates. The expected
+#' rate of group \eqn{r} in unit \eqn{g} is
+#' \deqn{\eta_r(Z_g, q_{gr}) = \Lambda(a_r + F_{gr}^\top d_r), \quad
+#'   F_{gr} = (\Phi_g, q_{gr}),}
+#' where \eqn{\Lambda} is the logistic function, \eqn{\Phi_g} is a
+#' tensor-product Sobolev basis of the unit covariates (omitted when there are
+#' none), and \eqn{q_{gr}} are the own-group name covariates of
+#' \code{\link{lbisg_group_covariates}}. The expected outcome share of unit
+#' \eqn{g} is \eqn{\gamma_g = \sum_r X_{gr}\eta_r}, where \eqn{X_{gr}} is the
+#' average probability of group \eqn{r} among the people in unit \eqn{g}. This
+#' model satisfies coarsening at random given the unit covariates and the
+#' group covariates (McCartan and Kuriwaki 2025).
+#'
+#' The coefficients minimize the quasi-binomial negative log-likelihood of the
+#' outcome shares, weighted by the number of people in each unit, with a ridge
+#' penalty on the slopes. The penalty is chosen by cross-validation over units.
+#' The estimate of the rate of group \eqn{r} is the plug-in
+#' \eqn{\hat\beta_r = \sum_g n_g X_{gr}\hat\eta_{gr} / \sum_g n_g X_{gr}},
+#' which lies between zero and one. The standard errors are obtained from the
+#' influence function
+#' \eqn{\psi_{gr} = \hat\eta_{gr}u_{gr} + \hat\omega_{gr}(Y_g - \hat\gamma_g)},
+#' in which \eqn{\hat\omega_{gr}} is the Riesz weight implied by the fitted
+#' model. The mean of \eqn{\psi_{gr}} over units is the one-step estimate,
+#' which corrects the plug-in estimate for the bias of the penalty.
+#'
+#' @param probs Group probabilities with one row for each person: an object of
+#'   class \code{"lbisg"}, the output of
+#'   \code{wru::predict_race(model = "lBISG")}, or a matrix with the groups as
+#'   column names (see \code{\link{lbisg_probs}}).
+#' @param unit Unit identifier of each person, for instance the precinct.
+#' @param y Observed outcome share of each unit: a numeric vector named by
+#'   unit identifier, or a data frame with the columns \code{unit} and
+#'   \code{y}.
+#' @param components Name components with one row for each person, as an
+#'   object of class \code{"lbisg_components"} or a matrix (see
+#'   \code{\link{lbisg_name_components}}). With \code{NULL}, the model uses no
+#'   name covariates.
+#' @param covariates Optional unit covariates: a data frame with one row for
+#'   each unit and the unit identifiers as row names or as a column
+#'   \code{unit}. The numeric columns enter the basis.
+#' @param cluster Optional cluster of each unit for the standard errors, for
+#'   instance the county: a vector named by unit identifier, or the name of a
+#'   column of \code{covariates}.
+#' @param n Optional number of people in each unit, named by unit identifier.
+#'   By default, the number of rows of \code{probs} in each unit.
+#' @param basis.terms Number of terms of the tensor-product Sobolev basis of
+#'   the unit covariates (\code{bases::b_tpsob}).
+#' @param lambda Ridge penalty. With \code{NULL}, the penalty is chosen by
+#'   cross-validation from \code{lambda.grid}.
+#' @param lambda.grid Candidate penalties.
+#' @param folds Number of folds of units for the cross-validation.
+#' @param shrink Shrinkage constant of \code{\link{lbisg_group_covariates}}.
+#' @param seed Seed for the assignment of units to folds.
+#' @param level Confidence level of the intervals.
+#' @return An object of class \code{"lbisg_ei"}, a list with
+#'   \code{estimates} (a data frame with the plug-in estimate, the one-step
+#'   estimate, the standard errors and the confidence interval of each group),
+#'   \code{units} (the composition, outcome share and size of each unit),
+#'   \code{eta} (the fitted expected rates), \code{lambda}, and the inputs
+#'   that \code{\link{lbisg_ei_sensitivity}} requires.
+#' @references McCartan, C. and S. Kuriwaki (2025). Identification and
+#'   semiparametric estimation of conditional means from aggregate data.
+#'   arXiv:2509.20194.
+#' @export
+lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
+                     cluster = NULL, n = NULL, basis.terms = 100,
+                     lambda = NULL, lambda.grid = 10^(-6:-1), folds = 5,
+                     shrink = 3, seed = 1, level = 0.95) {
+  if (is.matrix(probs) && !any(grepl("^pred\\.", colnames(probs)))) {
+    if (is.null(colnames(probs))) {
+      stop("A probability matrix requires the groups as column names.")
+    }
+    probs <- probs / rowSums(probs)
+  } else {
+    probs <- lbisg_probs(probs)
+  }
+  if (length(unit) != nrow(probs)) {
+    stop("'unit' requires one entry for each person.")
+  }
+  groups <- colnames(probs)
+
+  ## Composition, size and outcome of each unit
+  unit_f <- factor(unit)
+  ids <- levels(unit_f)
+  unit_idx <- as.integer(unit_f)
+  counts <- tabulate(unit_idx, length(ids))
+  X <- rowsum(probs, unit_idx) / counts
+  rownames(X) <- ids
+  size <- if (is.null(n)) counts else as.numeric(lbisg_align(n, ids, "n"))
+  Y <- as.numeric(lbisg_align(y, ids, "y"))
+  keep <- is.finite(Y)
+  if (!all(keep)) {
+    warning(sum(!keep), " units without an outcome share are dropped.")
+  }
+
+  ## Basis of the unit covariates
+  Phi <- NULL
+  clusters <- NULL
+  if (!is.null(covariates)) {
+    covariates <- lbisg_align_covariates(covariates, ids)
+    if (is.character(cluster) && length(cluster) == 1 &&
+        cluster %in% names(covariates)) {
+      clusters <- covariates[[cluster]]
+      covariates[[cluster]] <- NULL
+    }
+    numeric_cols <- vapply(covariates, is.numeric, logical(1))
+    Z <- covariates[, numeric_cols, drop = FALSE]
+    if (ncol(Z) > 0) {
+      Z[] <- lapply(Z, function(v) {
+        v[!is.finite(v)] <- stats::median(v, na.rm = TRUE)
+        v
+      })
+      Phi <- bases::b_tpsob(as.matrix(Z), p = basis.terms)
+      Phi <- scale(Phi[, apply(Phi, 2, stats::sd) > 1e-10, drop = FALSE])
+    }
+  }
+  if (is.null(clusters) && !is.null(cluster)) {
+    clusters <- lbisg_align(cluster, ids, "cluster")
+  }
+
+  ## Own-group name covariates
+  Q <- NULL
+  if (!is.null(components)) {
+    Q <- lbisg_group_covariates(probs, components, unit, shrink = shrink)
+    Q <- lapply(Q, function(q) lbisg_scale(q[ids, , drop = FALSE]))
+  }
+  features <- lapply(groups, function(r) {
+    cbind(matrix(0, length(ids), 0), Phi, if (!is.null(Q)) Q[[r]])
+  })
+  names(features) <- groups
+
+  fit <- lbisg_ei_core(
+    Y = Y[keep],
+    X = X[keep, , drop = FALSE],
+    n = size[keep],
+    features = lapply(features, function(f) f[keep, , drop = FALSE]),
+    lambda = lambda, lambda.grid = lambda.grid, folds = folds, seed = seed,
+    cluster = if (!is.null(clusters)) clusters[keep] else NULL,
+    level = level
+  )
+  fit$units <- data.frame(unit = ids[keep], n = size[keep], y = Y[keep],
+                          X[keep, , drop = FALSE], check.names = FALSE)
+  fit$covariates <- list(
+    Phi = if (!is.null(Phi)) Phi[keep, , drop = FALSE] else NULL,
+    Q = if (!is.null(Q)) lapply(Q, function(q) q[keep, , drop = FALSE])
+  )
+  fit$settings <- list(lambda.grid = lambda.grid, folds = folds, seed = seed,
+                       level = level,
+                       cluster = if (!is.null(clusters)) clusters[keep])
+  fit$call <- match.call()
+  class(fit) <- "lbisg_ei"
+  fit
+}
+
+
+#' @export
+print.lbisg_ei <- function(x, ...) {
+  cat("lBISG ecological inference for", nrow(x$units), "units, penalty",
+      format(x$lambda), "\n")
+  print(x$estimates, row.names = FALSE, digits = 4)
+  invisible(x)
+}
+
+
+# Estimation on unit-level inputs: Y (outcome shares), X (composition), n (unit
+# sizes) and 'features', a list with one matrix of unit features for each
+# group (all with the same number of columns). Returns the estimates, the
+# influence scores and the Riesz weights.
+lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
+                          lambda.grid = 10^(-6:-1), folds = 5, seed = 1,
+                          cluster = NULL, level = 0.95) {
+  m <- length(Y)
+  R <- ncol(X)
+  groups <- colnames(X)
+  if (is.null(lambda)) {
+    if (ncol(features[[1]]) == 0) {
+      lambda <- 0
+    } else {
+      lambda <- lbisg_cv_lambda(Y, X, n, features, lambda.grid, folds, seed)
+    }
+  }
+  theta <- lbisg_logit_fit(Y, X, n, features, lambda)
+  eta <- lbisg_logit_eta(theta, features)
+  colnames(eta) <- groups
+  gamma <- pmin(pmax(rowSums(X * eta), 1e-9), 1 - 1e-9)
+
+  ## Influence function of the plug-in estimate
+  w <- n / sum(n)
+  slope <- eta * (1 - eta)
+  with_int <- lapply(features, function(f) cbind(1, f))
+  q <- ncol(with_int[[1]])
+  D <- do.call(cbind, lapply(seq_len(R), function(r) {
+    X[, r] * slope[, r] * with_int[[r]]
+  }))
+  wt <- w / (gamma * (1 - gamma))
+  penalized <- rep(c(0, rep(1, q - 1)), R)
+  H <- crossprod(D * wt, D) + diag(2 * lambda * penalized, R * q) +
+    diag(1e-12, R * q)
+  H_inv_D <- solve(H, t(D * wt))
+
+  psi <- matrix(NA_real_, m, R, dimnames = list(NULL, groups))
+  omega <- psi
+  est <- data.frame(group = groups, estimate = NA_real_, onestep = NA_real_,
+                    se = NA_real_, se.cluster = NA_real_)
+  for (r in seq_len(R)) {
+    u <- n * X[, r] / mean(n * X[, r])
+    v <- numeric(R * q)
+    v[(r - 1) * q + seq_len(q)] <- colMeans(u * slope[, r] * with_int[[r]])
+    omega[, r] <- m * as.numeric(v %*% H_inv_D)
+    psi[, r] <- eta[, r] * u + omega[, r] * (Y - gamma)
+    est$estimate[r] <- mean(eta[, r] * u)
+    est$onestep[r] <- mean(psi[, r])
+    est$se[r] <- stats::sd(psi[, r]) / sqrt(m)
+    if (!is.null(cluster)) {
+      sums <- rowsum(psi[, r] - mean(psi[, r]), as.character(cluster))
+      est$se.cluster[r] <- sqrt(sum(sums^2)) / m
+    }
+  }
+  z <- stats::qnorm(1 - (1 - level) / 2)
+  se <- if (!is.null(cluster)) est$se.cluster else est$se
+  est$lower <- est$estimate - z * se
+  est$upper <- est$estimate + z * se
+
+  list(estimates = est, eta = eta, gamma = gamma, psi = psi, omega = omega,
+       lambda = lambda, theta = theta, Y = Y, X = X, n = n,
+       features = features)
+}
+
+
+# Fit of the logistic model: minimizes the quasi-binomial negative
+# log-likelihood weighted by unit size, with ridge penalty 'lambda' on the
+# slopes. The intercepts are not penalized.
+lbisg_logit_fit <- function(Y, X, n, features, lambda) {
+  R <- ncol(X)
+  p <- ncol(features[[1]])
+  w <- n / sum(n)
+  y <- pmin(pmax(Y, 1e-5), 1 - 1e-5)
+  slopes <- function(theta) matrix(theta[-seq_len(R)], p, R)
+  fitted <- function(theta) {
+    eta <- lbisg_logit_eta(theta, features)
+    list(eta = eta, mu = pmin(pmax(rowSums(X * eta), 1e-9), 1 - 1e-9))
+  }
+  objective <- function(theta) {
+    f <- fitted(theta)
+    -sum(w * (y * log(f$mu) + (1 - y) * log(1 - f$mu))) +
+      lambda * sum(slopes(theta)^2)
+  }
+  gradient <- function(theta) {
+    f <- fitted(theta)
+    g_eta <- (-w * (y / f$mu - (1 - y) / (1 - f$mu))) * X * f$eta *
+      (1 - f$eta)
+    g_slopes <- numeric(0)
+    if (p > 0) {
+      g_slopes <- vapply(seq_len(R), function(r) {
+        as.numeric(crossprod(features[[r]], g_eta[, r]))
+      }, numeric(p))
+    }
+    c(colSums(g_eta),
+      as.numeric(g_slopes) + 2 * lambda * as.numeric(slopes(theta)))
+  }
+  start <- stats::qlogis(min(max(stats::weighted.mean(Y, n), 0.01), 0.99))
+  opt <- stats::optim(
+    c(rep(start, R), rep(0, R * p)), objective, gradient,
+    method = "L-BFGS-B",
+    control = list(maxit = 20000, factr = 10, pgtol = 1e-9)
+  )
+  opt$par
+}
+
+
+# Fitted expected rates (one column for each group) from the coefficients.
+lbisg_logit_eta <- function(theta, features) {
+  R <- length(features)
+  p <- ncol(features[[1]])
+  a <- theta[seq_len(R)]
+  d <- matrix(theta[-seq_len(R)], p, R)
+  m <- nrow(features[[1]])
+  linear <- vapply(seq_len(R), function(r) {
+    if (p == 0) {
+      return(rep(a[r], m))
+    }
+    a[r] + as.numeric(features[[r]] %*% d[, r])
+  }, numeric(m))
+  stats::plogis(linear)
+}
+
+
+# Penalty with the smallest squared error of the predicted outcome shares in
+# held-out units, weighted by unit size.
+lbisg_cv_lambda <- function(Y, X, n, features, grid, folds, seed) {
+  fold <- lbisg_with_seed(
+    seed, sample(rep(seq_len(folds), length.out = length(Y)))
+  )
+  error <- vapply(grid, function(lambda) {
+    sum(vapply(seq_len(folds), function(j) {
+      train <- fold != j
+      test <- !train
+      theta <- lbisg_logit_fit(
+        Y[train], X[train, , drop = FALSE], n[train],
+        lapply(features, function(f) f[train, , drop = FALSE]), lambda
+      )
+      eta <- lbisg_logit_eta(
+        theta, lapply(features, function(f) f[test, , drop = FALSE])
+      )
+      sum(n[test] * (Y[test] - rowSums(X[test, , drop = FALSE] * eta))^2)
+    }, numeric(1)))
+  }, numeric(1))
+  grid[which.min(error)]
+}
+
+
+# Evaluate 'expr' with a given seed, restoring the random number state.
+lbisg_with_seed <- function(seed, expr) {
+  if (exists(".Random.seed", envir = globalenv())) {
+    old <- get(".Random.seed", envir = globalenv())
+    on.exit(assign(".Random.seed", old, envir = globalenv()))
+  }
+  set.seed(seed)
+  expr
+}
+
+
+# Standardize the columns of a matrix, dropping constant columns.
+lbisg_scale <- function(M) {
+  M <- as.matrix(M)
+  sds <- apply(M, 2, stats::sd)
+  scale(M[, sds > 1e-12, drop = FALSE])
+}
+
+
+# A per-unit input, given as a vector named by unit identifier or as a data
+# frame with a column 'unit' and a value column (named 'what', or else the
+# first other column), aligned to the unit identifiers 'ids'.
+lbisg_align <- function(x, ids, what) {
+  if (is.data.frame(x)) {
+    if (!("unit" %in% names(x))) {
+      stop("A data frame for '", what, "' requires a column 'unit'.")
+    }
+    col <- if (what %in% names(x)) what else setdiff(names(x), "unit")[1]
+    x <- stats::setNames(x[[col]], as.character(x$unit))
+  }
+  if (is.null(names(x))) {
+    stop("'", what, "' must be named by unit identifier.")
+  }
+  out <- x[match(ids, names(x))]
+  names(out) <- ids
+  if (what != "y" && anyNA(out)) {
+    stop("'", what, "' is missing for some units.")
+  }
+  out
+}
+
+
+# Unit covariates aligned to the unit identifiers 'ids'.
+lbisg_align_covariates <- function(covariates, ids) {
+  covariates <- as.data.frame(covariates)
+  key <- if ("unit" %in% names(covariates)) {
+    as.character(covariates$unit)
+  } else {
+    rownames(covariates)
+  }
+  covariates$unit <- NULL
+  idx <- match(ids, key)
+  if (anyNA(idx)) {
+    stop("'covariates' has no row for ", sum(is.na(idx)), " units.")
+  }
+  covariates[idx, , drop = FALSE]
+}
