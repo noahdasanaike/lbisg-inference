@@ -42,6 +42,14 @@ fit <- lbisg_ei(
 )
 fit$estimates
 lbisg_ei_sensitivity(fit, delta = c(0.05, 0.10))
+
+# Several mutually exclusive categories: one column for each category. The
+# model is then multinomial, and the shares of each group sum to one.
+# party_shares: columns unit, dem, rep and npa (a residual category is added)
+fit_party <- lbisg_ei(
+  probs, unit = pred$precinct, y = party_shares, components = comps,
+  covariates = precinct_covariates, cluster = "county"
+)
 ```
 
 `lbisg_probs()` also accepts the object that `wru::lbisg()` returns, whose `posterior` has one column `pred.<group>` for each group. Embedding the names requires the Python setup of `wru`. Alternatively, precomputed embeddings can be passed to `lbisg_name_components()` through the argument `embeddings`, with one row for each distinct cleaned name (see `lbisg_clean_names()`) and the cleaned names as row names. When no unit covariates are available, the argument `covariates` can be omitted, and the model then uses the name covariates only.

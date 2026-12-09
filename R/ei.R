@@ -34,7 +34,15 @@
 #' @param unit Unit identifier of each person, for instance the precinct.
 #' @param y Observed outcome share of each unit: a numeric vector named by
 #'   unit identifier, or a data frame with the columns \code{unit} and
-#'   \code{y}.
+#'   \code{y}. For an outcome with several mutually exclusive categories, such
+#'   as the shares of Democratic, Republican and unaffiliated registrants,
+#'   \code{y} is a data frame with the column \code{unit} and one column for
+#'   each category, or a matrix with the unit identifiers as row names. The
+#'   model is then multinomial: the expected category shares of each group
+#'   are a softmax of one linear index for each category, the shares of each
+#'   group sum to one, and the last category is the reference. When the shares
+#'   of a unit sum to less than one, a residual category \code{other} is
+#'   added as the reference.
 #' @param components Name components with one row for each person, as an
 #'   object of class \code{"lbisg_components"} or a matrix (see
 #'   \code{\link{lbisg_name_components}}). With \code{NULL}, the model uses no
@@ -91,8 +99,9 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
   X <- rowsum(probs, unit_idx) / counts
   rownames(X) <- ids
   size <- if (is.null(n)) counts else as.numeric(lbisg_align(n, ids, "n"))
-  Y <- as.numeric(lbisg_align(y, ids, "y"))
-  keep <- is.finite(Y)
+  Y <- lbisg_align_outcome(y, ids)
+  multinomial <- ncol(Y) > 1
+  keep <- stats::complete.cases(Y)
   if (!all(keep)) {
     warning(sum(!keep), " units without an outcome share are dropped.")
   }
@@ -133,8 +142,9 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
   })
   names(features) <- groups
 
-  fit <- lbisg_ei_core(
-    Y = Y[keep],
+  core <- if (multinomial) lbisg_ei_core_multi else lbisg_ei_core
+  fit <- core(
+    Y = if (multinomial) Y[keep, , drop = FALSE] else Y[keep, 1],
     X = X[keep, , drop = FALSE],
     n = size[keep],
     features = lapply(features, function(f) f[keep, , drop = FALSE]),
@@ -142,7 +152,9 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
     cluster = if (!is.null(clusters)) clusters[keep] else NULL,
     level = level
   )
-  fit$units <- data.frame(unit = ids[keep], n = size[keep], y = Y[keep],
+  fit$multinomial <- multinomial
+  fit$units <- data.frame(unit = ids[keep], n = size[keep],
+                          Y[keep, , drop = FALSE],
                           X[keep, , drop = FALSE], check.names = FALSE)
   fit$covariates <- list(
     Phi = if (!is.null(Phi)) Phi[keep, , drop = FALSE] else NULL,
@@ -233,8 +245,9 @@ lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
 
 # Fit of the logistic model: minimizes the quasi-binomial negative
 # log-likelihood weighted by unit size, with ridge penalty 'lambda' on the
-# slopes. The intercepts are not penalized.
-lbisg_logit_fit <- function(Y, X, n, features, lambda) {
+# slopes. The intercepts are not penalized. 'start' optionally gives the
+# starting coefficients (intercepts first, then the slopes of each group).
+lbisg_logit_fit <- function(Y, X, n, features, lambda, start = NULL) {
   R <- ncol(X)
   p <- ncol(features[[1]])
   w <- n / sum(n)
@@ -262,9 +275,12 @@ lbisg_logit_fit <- function(Y, X, n, features, lambda) {
     c(colSums(g_eta),
       as.numeric(g_slopes) + 2 * lambda * as.numeric(slopes(theta)))
   }
-  start <- stats::qlogis(min(max(stats::weighted.mean(Y, n), 0.01), 0.99))
+  if (is.null(start)) {
+    a0 <- stats::qlogis(min(max(stats::weighted.mean(Y, n), 0.01), 0.99))
+    start <- c(rep(a0, R), rep(0, R * p))
+  }
   opt <- stats::optim(
-    c(rep(start, R), rep(0, R * p)), objective, gradient,
+    start, objective, gradient,
     method = "L-BFGS-B",
     control = list(maxit = 20000, factr = 10, pgtol = 1e-9)
   )
@@ -352,6 +368,43 @@ lbisg_align <- function(x, ids, what) {
     stop("'", what, "' is missing for some units.")
   }
   out
+}
+
+
+# Outcome shares aligned to the unit identifiers 'ids', as a matrix with one
+# column for each category. A single outcome share gives one column. With
+# several categories whose shares do not sum to one, a residual category
+# 'other' is added; the last column is the reference category.
+lbisg_align_outcome <- function(y, ids) {
+  if (is.data.frame(y) && sum(names(y) != "unit") > 1) {
+    if (!("unit" %in% names(y))) {
+      stop("A data frame for 'y' requires a column 'unit'.")
+    }
+    Y <- as.matrix(y[, setdiff(names(y), "unit"), drop = FALSE])
+    rownames(Y) <- as.character(y$unit)
+  } else if (is.matrix(y) && ncol(y) > 1) {
+    if (is.null(rownames(y))) {
+      stop("An outcome matrix requires the unit identifiers as row names.")
+    }
+    Y <- y
+  } else {
+    Y <- matrix(lbisg_align(y, ids, "y"), ncol = 1,
+                dimnames = list(ids, "y"))
+    return(Y)
+  }
+  if (is.null(colnames(Y))) {
+    stop("The outcome categories require column names.")
+  }
+  Y <- Y[match(ids, rownames(Y)), , drop = FALSE]
+  rownames(Y) <- ids
+  total <- rowSums(Y)
+  if (any(total > 1 + 1e-6, na.rm = TRUE)) {
+    stop("The outcome shares of some units sum to more than one.")
+  }
+  if (any(total < 1 - 1e-6, na.rm = TRUE)) {
+    Y <- cbind(Y, other = pmax(0, 1 - total))
+  }
+  Y
 }
 
 

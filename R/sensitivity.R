@@ -42,6 +42,10 @@ lbisg_ei_sensitivity <- function(fit, delta = c(0.05, 0.10),
   if (!inherits(fit, "lbisg_ei")) {
     stop("'fit' must be an object of class \"lbisg_ei\".")
   }
+  if (isTRUE(fit$multinomial)) {
+    stop("Sensitivity bounds are not yet available for outcomes with ",
+         "several categories. Fit each category as a binary outcome.")
+  }
   resid_var <- mean((fit$Y - fit$gamma)^2)
   weight_var <- colMeans(fit$omega^2)
   S <- sqrt(resid_var * weight_var)

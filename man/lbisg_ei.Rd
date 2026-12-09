@@ -31,7 +31,15 @@ column names (see \code{\link{lbisg_probs}}).}
 
 \item{y}{Observed outcome share of each unit: a numeric vector named by
 unit identifier, or a data frame with the columns \code{unit} and
-\code{y}.}
+\code{y}. For an outcome with several mutually exclusive categories, such
+as the shares of Democratic, Republican and unaffiliated registrants,
+\code{y} is a data frame with the column \code{unit} and one column for
+each category, or a matrix with the unit identifiers as row names. The
+model is then multinomial: the expected category shares of each group
+are a softmax of one linear index for each category, the shares of each
+group sum to one, and the last category is the reference. When the shares
+of a unit sum to less than one, a residual category \code{other} is
+added as the reference.}
 
 \item{components}{Name components with one row for each person, as an
 object of class \code{"lbisg_components"} or a matrix (see

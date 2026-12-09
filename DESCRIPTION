@@ -2,7 +2,8 @@ Package: lbisginfer
 Type: Package
 Title: Downstream Inference with List-Powered BISG Probabilities
 Version: 0.1.0
-Authors@R: person("Noah", "Dasanaike", role = c("aut", "cre"))
+Authors@R: person("Noah", "Dasanaike", email = "noahdasanaike@g.harvard.edu",
+                  role = c("aut", "cre"))
 Description: Estimation of group-level quantities from the individual group
     probabilities of list-powered BISG (lBISG). For ecological inference, the
     composition of each unit is the average lBISG probability of each group,
