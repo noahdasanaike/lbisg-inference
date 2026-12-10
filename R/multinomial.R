@@ -13,7 +13,8 @@
 lbisg_ei_core_multi <- function(Y, X, n, features, lambda = NULL,
                                 lambda.grid = 10^(-6:-1), folds = 5,
                                 seed = 1, cluster = NULL, level = 0.95,
-                                control = list(), cores = 1) {
+                                control = list(),
+                                cv.control = list(factr = 1e7), cores = 1) {
   m <- nrow(Y)
   R <- ncol(X)
   K <- ncol(Y) - 1
@@ -25,7 +26,7 @@ lbisg_ei_core_multi <- function(Y, X, n, features, lambda = NULL,
       lambda <- 0
     } else {
       lambda <- lbisg_cv_lambda_multi(Y, X, n, with_int, lambda.grid, folds,
-                                      seed, control, cores)
+                                      seed, cv.control, cores)
     }
   }
   theta <- lbisg_multi_fit(Y, X, n, with_int, lambda, control)

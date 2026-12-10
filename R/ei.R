@@ -73,6 +73,10 @@
 #'   precision. A larger value, such as the default of \code{optim} (1e7),
 #'   is faster but can stop the optimizer early along the flat directions of
 #'   the objective for small groups, which moves their estimates.
+#' @param cv.control Options of the optimizer for the fits of the
+#'   cross-validation, which only rank the candidate penalties. The default
+#'   \code{factr} of 1e7 makes these fits several times faster than the final
+#'   fit, which uses \code{control}.
 #' @param cores Number of cores for the cross-validation fits. Forked
 #'   processes are used where available, and a socket cluster on Windows,
 #'   where the package must be installed for the workers to load it.
@@ -90,7 +94,7 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
                      cluster = NULL, n = NULL, basis.terms = 100,
                      lambda = NULL, lambda.grid = 10^(-6:-1), folds = 5,
                      shrink = 3, seed = 1, level = 0.95, control = list(),
-                     cores = 1) {
+                     cv.control = list(factr = 1e7), cores = 1) {
   if (is.matrix(probs) && !any(grepl("^pred\\.", colnames(probs)))) {
     if (is.null(colnames(probs))) {
       stop("A probability matrix requires the groups as column names.")
@@ -163,7 +167,7 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
     features = lapply(features, function(f) f[keep, , drop = FALSE]),
     lambda = lambda, lambda.grid = lambda.grid, folds = folds, seed = seed,
     cluster = if (!is.null(clusters)) clusters[keep] else NULL,
-    level = level, control = control, cores = cores
+    level = level, control = control, cv.control = cv.control, cores = cores
   )
   fit$multinomial <- multinomial
   fit$units <- data.frame(unit = ids[keep], n = size[keep],
@@ -176,7 +180,8 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
   fit$settings <- list(lambda.grid = lambda.grid, folds = folds, seed = seed,
                        level = level,
                        cluster = if (!is.null(clusters)) clusters[keep],
-                       control = control, cores = cores)
+                       control = control, cv.control = cv.control,
+                       cores = cores)
   fit$call <- match.call()
   class(fit) <- "lbisg_ei"
   fit
@@ -199,7 +204,7 @@ print.lbisg_ei <- function(x, ...) {
 lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
                           lambda.grid = 10^(-6:-1), folds = 5, seed = 1,
                           cluster = NULL, level = 0.95, control = list(),
-                          cores = 1) {
+                          cv.control = list(factr = 1e7), cores = 1) {
   m <- length(Y)
   R <- ncol(X)
   groups <- colnames(X)
@@ -208,7 +213,7 @@ lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
       lambda <- 0
     } else {
       lambda <- lbisg_cv_lambda(Y, X, n, features, lambda.grid, folds, seed,
-                                control, cores)
+                                cv.control, cores)
     }
   }
   theta <- lbisg_logit_fit(Y, X, n, features, lambda, control = control)

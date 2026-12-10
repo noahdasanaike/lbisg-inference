@@ -20,6 +20,7 @@ lbisg_ei(
   seed = 1,
   level = 0.95,
   control = list(),
+  cv.control = list(factr = 1e+07),
   cores = 1
 )
 }
@@ -84,6 +85,11 @@ default \code{factr} of 10 stops the optimizer close to machine
 precision. A larger value, such as the default of \code{optim} (1e7),
 is faster but can stop the optimizer early along the flat directions of
 the objective for small groups, which moves their estimates.}
+
+\item{cv.control}{Options of the optimizer for the fits of the
+cross-validation, which only rank the candidate penalties. The default
+\code{factr} of 1e7 makes these fits several times faster than the final
+fit, which uses \code{control}.}
 
 \item{cores}{Number of cores for the cross-validation fits. Forked
 processes are used where available, and a socket cluster on Windows,
