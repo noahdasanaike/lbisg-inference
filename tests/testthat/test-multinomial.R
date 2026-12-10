@@ -82,8 +82,13 @@ test_that("parallel cross-validation chooses the same penalty as serial", {
   y <- as.numeric(u$X %*% c(0.3, 0.6, 0.45)) +
     stats::rnorm(nrow(u$X), sd = 0.02)
   grid <- c(1e-4, 1e-2)
-  serial <- lbisginfer:::lbisg_cv_lambda(y, u$X, u$n, u$features, grid, 3, 1)
-  parallel <- lbisginfer:::lbisg_cv_lambda(y, u$X, u$n, u$features, grid, 3,
-                                           1, cores = 2)
+  # inputs passed as unevaluated expressions, as from a calling function
+  run <- function(cores) {
+    lbisginfer:::lbisg_cv_lambda(y + 0, u$X[, , drop = FALSE], u$n * 1,
+                                 lapply(u$features, identity), grid, 3, 1,
+                                 cores = cores)
+  }
+  serial <- run(1)
+  parallel <- run(2)
   expect_equal(parallel, serial)
 })

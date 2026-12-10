@@ -14,14 +14,15 @@ lbisg_ei(
   n = NULL,
   basis.terms = 100,
   lambda = NULL,
-  lambda.grid = 10^(-6:-1),
+  lambda.grid = 10^(-6:2),
   folds = 5,
   shrink = 3,
   seed = 1,
   level = 0.95,
   control = list(),
   cv.control = list(factr = 1e+07),
-  cores = 1
+  cores = 1,
+  intercept.penalty = 0
 )
 }
 \arguments{
@@ -94,11 +95,25 @@ fit, which uses \code{control}.}
 \item{cores}{Number of cores for the cross-validation fits. Forked
 processes are used where available, and a socket cluster on Windows,
 where the package must be installed for the workers to load it.}
+
+\item{intercept.penalty}{Penalty on the deviations of the intercepts of the
+groups from their mean, which pulls the baseline rate of each group
+towards the common baseline. The default of 0 leaves the intercepts
+unpenalized. A positive value stabilizes groups with little geographic
+variation, but it biases the differences between groups towards zero, for
+large groups as well as small ones. Use it only where the diagnostics
+\code{share} and \code{max.share} show groups that the data cannot
+identify, and report it.}
 }
 \value{
 An object of class \code{"lbisg_ei"}, a list with
   \code{estimates} (a data frame with the plug-in estimate, the one-step
-  estimate, the standard errors and the confidence interval of each group),
+  estimate, the standard errors, the confidence interval, computed on the
+  logit scale so that it lies between zero and one, and two diagnostics of
+  identification for each group: \code{share}, the share of the group among
+  all people, and \code{max.share}, the largest share of the group in any
+  unit. A group whose largest share is small varies little across units,
+  and its rate depends heavily on the model),
   \code{units} (the composition, outcome share and size of each unit),
   \code{eta} (the fitted expected rates), \code{lambda}, and the inputs
   that \code{\link{lbisg_ei_sensitivity}} requires.

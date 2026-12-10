@@ -124,3 +124,39 @@ test_that("lbisg_ei and lbisg_ei_sensitivity run on simulated data", {
   expect_true(all(c("S", "RV.0.05", "Cg2.names", "bound.names") %in%
                     names(sens)))
 })
+
+
+test_that("intervals lie in (0, 1) and the diagnostics are reported", {
+  set.seed(4)
+  G <- 150
+  X <- matrix(stats::runif(G * 3), G, 3)
+  X <- X / rowSums(X)
+  colnames(X) <- c("a", "b", "c")
+  y <- as.numeric(X %*% c(0.02, 0.9, 0.5)) + stats::rnorm(G, sd = 0.02)
+  y <- pmin(pmax(y, 0.001), 0.999)
+  features <- replicate(3, matrix(stats::rnorm(G * 2), G, 2), simplify = FALSE)
+  out <- lbisginfer:::lbisg_ei_core(y, X, rep(100, G), features, lambda = 1e-3)
+  est <- out$estimates
+  expect_true(all(est$lower > 0 & est$upper < 1))
+  expect_true(all(est$lower <= est$estimate & est$estimate <= est$upper))
+  expect_equal(est$max.share, unname(apply(X, 2, max)))
+})
+
+
+test_that("a zero intercept penalty leaves the fit unchanged", {
+  set.seed(5)
+  G <- 120
+  X <- matrix(stats::runif(G * 3), G, 3)
+  X <- X / rowSums(X)
+  colnames(X) <- c("a", "b", "c")
+  y <- as.numeric(X %*% c(0.3, 0.6, 0.45)) + stats::rnorm(G, sd = 0.02)
+  features <- replicate(3, matrix(stats::rnorm(G * 2), G, 2), simplify = FALSE)
+  a <- lbisginfer:::lbisg_ei_core(y, X, rep(100, G), features, lambda = 1e-3)
+  b <- lbisginfer:::lbisg_ei_core(y, X, rep(100, G), features, lambda = 1e-3,
+                                  intercept.penalty = 0)
+  expect_equal(a$estimates, b$estimates)
+  shrunk <- lbisginfer:::lbisg_ei_core(y, X, rep(100, G), features,
+                                       lambda = 1e-3, intercept.penalty = 1)
+  spread <- function(e) diff(range(e$estimates$estimate))
+  expect_lt(spread(shrunk), spread(a))
+})

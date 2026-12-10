@@ -77,12 +77,25 @@
 #'   cross-validation, which only rank the candidate penalties. The default
 #'   \code{factr} of 1e7 makes these fits several times faster than the final
 #'   fit, which uses \code{control}.
+#' @param intercept.penalty Penalty on the deviations of the intercepts of the
+#'   groups from their mean, which pulls the baseline rate of each group
+#'   towards the common baseline. The default of 0 leaves the intercepts
+#'   unpenalized. A positive value stabilizes groups with little geographic
+#'   variation, but it biases the differences between groups towards zero, for
+#'   large groups as well as small ones. Use it only where the diagnostics
+#'   \code{share} and \code{max.share} show groups that the data cannot
+#'   identify, and report it.
 #' @param cores Number of cores for the cross-validation fits. Forked
 #'   processes are used where available, and a socket cluster on Windows,
 #'   where the package must be installed for the workers to load it.
 #' @return An object of class \code{"lbisg_ei"}, a list with
 #'   \code{estimates} (a data frame with the plug-in estimate, the one-step
-#'   estimate, the standard errors and the confidence interval of each group),
+#'   estimate, the standard errors, the confidence interval, computed on the
+#'   logit scale so that it lies between zero and one, and two diagnostics of
+#'   identification for each group: \code{share}, the share of the group among
+#'   all people, and \code{max.share}, the largest share of the group in any
+#'   unit. A group whose largest share is small varies little across units,
+#'   and its rate depends heavily on the model),
 #'   \code{units} (the composition, outcome share and size of each unit),
 #'   \code{eta} (the fitted expected rates), \code{lambda}, and the inputs
 #'   that \code{\link{lbisg_ei_sensitivity}} requires.
@@ -92,9 +105,10 @@
 #' @export
 lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
                      cluster = NULL, n = NULL, basis.terms = 100,
-                     lambda = NULL, lambda.grid = 10^(-6:-1), folds = 5,
+                     lambda = NULL, lambda.grid = 10^(-6:2), folds = 5,
                      shrink = 3, seed = 1, level = 0.95, control = list(),
-                     cv.control = list(factr = 1e7), cores = 1) {
+                     cv.control = list(factr = 1e7), cores = 1,
+                     intercept.penalty = 0) {
   if (is.matrix(probs) && !any(grepl("^pred\\.", colnames(probs)))) {
     if (is.null(colnames(probs))) {
       stop("A probability matrix requires the groups as column names.")
@@ -152,7 +166,7 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
   Q <- NULL
   if (!is.null(components)) {
     Q <- lbisg_group_covariates(probs, components, unit, shrink = shrink)
-    Q <- lapply(Q, function(q) lbisg_scale(q[ids, , drop = FALSE]))
+    Q <- lapply(Q, function(q) lbisg_drop_constant(q[ids, , drop = FALSE]))
   }
   features <- lapply(groups, function(r) {
     cbind(matrix(0, length(ids), 0), Phi, if (!is.null(Q)) Q[[r]])
@@ -167,7 +181,8 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
     features = lapply(features, function(f) f[keep, , drop = FALSE]),
     lambda = lambda, lambda.grid = lambda.grid, folds = folds, seed = seed,
     cluster = if (!is.null(clusters)) clusters[keep] else NULL,
-    level = level, control = control, cv.control = cv.control, cores = cores
+    level = level, control = control, cv.control = cv.control, cores = cores,
+    intercept.penalty = intercept.penalty
   )
   fit$multinomial <- multinomial
   fit$units <- data.frame(unit = ids[keep], n = size[keep],
@@ -181,7 +196,7 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
                        level = level,
                        cluster = if (!is.null(clusters)) clusters[keep],
                        control = control, cv.control = cv.control,
-                       cores = cores)
+                       cores = cores, intercept.penalty = intercept.penalty)
   fit$call <- match.call()
   class(fit) <- "lbisg_ei"
   fit
@@ -202,9 +217,10 @@ print.lbisg_ei <- function(x, ...) {
 # group (all with the same number of columns). Returns the estimates, the
 # influence scores and the Riesz weights.
 lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
-                          lambda.grid = 10^(-6:-1), folds = 5, seed = 1,
+                          lambda.grid = 10^(-6:2), folds = 5, seed = 1,
                           cluster = NULL, level = 0.95, control = list(),
-                          cv.control = list(factr = 1e7), cores = 1) {
+                          cv.control = list(factr = 1e7), cores = 1,
+                          intercept.penalty = 0) {
   m <- length(Y)
   R <- ncol(X)
   groups <- colnames(X)
@@ -213,10 +229,11 @@ lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
       lambda <- 0
     } else {
       lambda <- lbisg_cv_lambda(Y, X, n, features, lambda.grid, folds, seed,
-                                cv.control, cores)
+                                cv.control, cores, intercept.penalty)
     }
   }
-  theta <- lbisg_logit_fit(Y, X, n, features, lambda, control = control)
+  theta <- lbisg_logit_fit(Y, X, n, features, lambda, control = control,
+                           intercept.penalty = intercept.penalty)
   eta <- lbisg_logit_eta(theta, features)
   colnames(eta) <- groups
   gamma <- pmin(pmax(rowSums(X * eta), 1e-9), 1 - 1e-9)
@@ -233,6 +250,9 @@ lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
   penalized <- rep(c(0, rep(1, q - 1)), R)
   H <- crossprod(D * wt, D) + diag(2 * lambda * penalized, R * q) +
     diag(1e-12, R * q)
+  intercepts <- (seq_len(R) - 1) * q + 1
+  H[intercepts, intercepts] <- H[intercepts, intercepts] +
+    2 * intercept.penalty * (diag(R) - 1 / R)
   H_inv_D <- solve(H, t(D * wt))
 
   psi <- matrix(NA_real_, m, R, dimnames = list(NULL, groups))
@@ -255,8 +275,9 @@ lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
   }
   z <- stats::qnorm(1 - (1 - level) / 2)
   se <- if (!is.null(cluster)) est$se.cluster else est$se
-  est$lower <- est$estimate - z * se
-  est$upper <- est$estimate + z * se
+  est[c("lower", "upper")] <- lbisg_logit_interval(est$estimate, se, z)
+  est$share <- colSums(n * X) / sum(n)
+  est$max.share <- apply(X, 2, max)
 
   list(estimates = est, eta = eta, gamma = gamma, psi = psi, omega = omega,
        lambda = lambda, theta = theta, Y = Y, X = X, n = n,
@@ -269,7 +290,7 @@ lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
 # slopes. The intercepts are not penalized. 'start' optionally gives the
 # starting coefficients (intercepts first, then the slopes of each group).
 lbisg_logit_fit <- function(Y, X, n, features, lambda, start = NULL,
-                            control = list()) {
+                            control = list(), intercept.penalty = 0) {
   R <- ncol(X)
   p <- ncol(features[[1]])
   w <- n / sum(n)
@@ -286,8 +307,9 @@ lbisg_logit_fit <- function(Y, X, n, features, lambda, start = NULL,
   }
   objective <- function(theta) {
     f <- fitted(theta)
+    a <- theta[seq_len(R)]
     -sum(w * (y * log(f$mu) + (1 - y) * log(1 - f$mu))) +
-      lambda * sum(slopes(theta)^2)
+      lambda * sum(slopes(theta)^2) + intercept.penalty * sum((a - mean(a))^2)
   }
   gradient <- function(theta) {
     f <- fitted(theta)
@@ -299,7 +321,8 @@ lbisg_logit_fit <- function(Y, X, n, features, lambda, start = NULL,
         as.numeric(crossprod(features[[r]], g_eta[, r]))
       }, numeric(p))
     }
-    c(colSums(g_eta),
+    a <- theta[seq_len(R)]
+    c(colSums(g_eta) + 2 * intercept.penalty * (a - mean(a)),
       as.numeric(g_slopes) + 2 * lambda * as.numeric(slopes(theta)))
   }
   if (is.null(start)) {
@@ -333,7 +356,15 @@ lbisg_logit_eta <- function(theta, features) {
 # held-out units, weighted by unit size. The fits for each penalty and fold
 # run in parallel on 'cores' cores.
 lbisg_cv_lambda <- function(Y, X, n, features, grid, folds, seed,
-                            control = list(), cores = 1) {
+                            control = list(), cores = 1,
+                            intercept.penalty = 0) {
+  # Evaluate the inputs before they are sent to the workers of a cluster.
+  force(Y)
+  force(X)
+  force(n)
+  force(features)
+  force(control)
+  force(intercept.penalty)
   fold <- lbisg_with_seed(
     seed, sample(rep(seq_len(folds), length.out = length(Y)))
   )
@@ -344,7 +375,8 @@ lbisg_cv_lambda <- function(Y, X, n, features, grid, folds, seed,
     theta <- lbisg_logit_fit(
       Y[train], X[train, , drop = FALSE], n[train],
       lapply(features, function(f) f[train, , drop = FALSE]),
-      tasks$lambda[i], control = control
+      tasks$lambda[i], control = control,
+      intercept.penalty = intercept.penalty
     )
     eta <- lbisg_logit_eta(
       theta, lapply(features, function(f) f[test, , drop = FALSE])
@@ -364,6 +396,23 @@ lbisg_with_seed <- function(seed, expr) {
   }
   set.seed(seed)
   expr
+}
+
+
+# Drop the constant columns of a matrix.
+lbisg_drop_constant <- function(M) {
+  M <- as.matrix(M)
+  M[, apply(M, 2, stats::sd) > 1e-12, drop = FALSE]
+}
+
+
+# Confidence interval on the logit scale (delta method), which lies inside
+# (0, 1).
+lbisg_logit_interval <- function(estimate, se, z) {
+  b <- pmin(pmax(estimate, 1e-9), 1 - 1e-9)
+  se_logit <- se / (b * (1 - b))
+  data.frame(lower = stats::plogis(stats::qlogis(b) - z * se_logit),
+             upper = stats::plogis(stats::qlogis(b) + z * se_logit))
 }
 
 

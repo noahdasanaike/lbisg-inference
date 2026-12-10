@@ -11,10 +11,11 @@
 # column for each category, including the reference category in the last
 # column. Returns the estimates and the influence scores.
 lbisg_ei_core_multi <- function(Y, X, n, features, lambda = NULL,
-                                lambda.grid = 10^(-6:-1), folds = 5,
+                                lambda.grid = 10^(-6:2), folds = 5,
                                 seed = 1, cluster = NULL, level = 0.95,
                                 control = list(),
-                                cv.control = list(factr = 1e7), cores = 1) {
+                                cv.control = list(factr = 1e7), cores = 1,
+                                intercept.penalty = 0) {
   m <- nrow(Y)
   R <- ncol(X)
   K <- ncol(Y) - 1
@@ -26,10 +27,12 @@ lbisg_ei_core_multi <- function(Y, X, n, features, lambda = NULL,
       lambda <- 0
     } else {
       lambda <- lbisg_cv_lambda_multi(Y, X, n, with_int, lambda.grid, folds,
-                                      seed, cv.control, cores)
+                                      seed, cv.control, cores,
+                                      intercept.penalty)
     }
   }
-  theta <- lbisg_multi_fit(Y, X, n, with_int, lambda, control)
+  theta <- lbisg_multi_fit(Y, X, n, with_int, lambda, control,
+                           intercept.penalty)
   eta <- lbisg_multi_eta(theta, with_int, K)
   gamma <- lbisg_multi_gamma(eta, X)
 
@@ -51,6 +54,11 @@ lbisg_ei_core_multi <- function(Y, X, n, features, lambda = NULL,
   })
   penalized <- rep(rep(c(0, rep(1, q - 1)), K), R)
   H <- diag(2 * lambda * penalized + 1e-12, P)
+  for (k in seq_len(K)) {
+    intercepts <- vapply(seq_len(R), function(r) block(r, k)[1], numeric(1))
+    H[intercepts, intercepts] <- H[intercepts, intercepts] +
+      2 * intercept.penalty * (diag(R) - 1 / R)
+  }
   score <- matrix(0, m, P)
   for (c in seq_len(K + 1)) {
     H <- H + crossprod(jac[[c]] * (w / gamma[, c]), jac[[c]])
@@ -78,14 +86,14 @@ lbisg_ei_core_multi <- function(Y, X, n, features, lambda = NULL,
       rows[[length(rows) + 1]] <- data.frame(
         group = groups[r], category = categories[k],
         estimate = mean(eta[, r, k] * u), onestep = mean(psi),
-        se = stats::sd(psi) / sqrt(m), se.cluster = se_cl
+        se = stats::sd(psi) / sqrt(m), se.cluster = se_cl,
+        share = sum(n * X[, r]) / sum(n), max.share = max(X[, r])
       )
     }
   }
   est <- do.call(rbind, rows)
   se <- if (!is.null(cluster)) est$se.cluster else est$se
-  est$lower <- est$estimate - z * se
-  est$upper <- est$estimate + z * se
+  est[c("lower", "upper")] <- lbisg_logit_interval(est$estimate, se, z)
   dimnames(eta) <- list(NULL, groups, categories)
   list(estimates = est, eta = eta, gamma = gamma, lambda = lambda,
        theta = theta, Y = Y, X = X, n = n, features = features)
@@ -126,7 +134,8 @@ lbisg_multi_gamma <- function(eta, X) {
 # quasi-likelihood with ridge penalty 'lambda' on the slopes. The expected
 # shares are computed once for each value of the coefficients and shared by
 # the objective and the gradient.
-lbisg_multi_fit <- function(Y, X, n, designs, lambda, control = list()) {
+lbisg_multi_fit <- function(Y, X, n, designs, lambda, control = list(),
+                            intercept.penalty = 0) {
   control <- lbisg_optim_control(control)
   R <- ncol(X)
   K <- ncol(Y) - 1
@@ -134,6 +143,10 @@ lbisg_multi_fit <- function(Y, X, n, designs, lambda, control = list()) {
   w <- n / sum(n)
   y <- pmax(Y, 1e-5)
   slope_mask <- rep(c(0, rep(1, q - 1)), K * R)
+  intercept_dev <- function(theta) {
+    a <- matrix(array(theta, c(q, K, R))[1, , ], K, R)
+    a - rowMeans(a)
+  }
   cache <- new.env(parent = emptyenv())
   evaluate <- function(theta) {
     if (!identical(theta, cache$theta)) {
@@ -146,7 +159,8 @@ lbisg_multi_fit <- function(Y, X, n, designs, lambda, control = list()) {
   objective <- function(theta) {
     e <- evaluate(theta)
     -sum(w * rowSums(y * log(e$gamma))) +
-      lambda * sum((theta * slope_mask)^2)
+      lambda * sum((theta * slope_mask)^2) +
+      intercept.penalty * sum(intercept_dev(theta)^2)
   }
   gradient <- function(theta) {
     e <- evaluate(theta)
@@ -160,6 +174,7 @@ lbisg_multi_fit <- function(Y, X, n, designs, lambda, control = list()) {
         (g_eta[, seq_len(K), drop = FALSE] - total)
       out[, , r] <- crossprod(designs[[r]], g_zeta)
     }
+    out[1, , ] <- out[1, , ] + 2 * intercept.penalty * intercept_dev(theta)
     as.numeric(out) + 2 * lambda * theta * slope_mask
   }
   ybar <- pmax(colSums(Y * n) / sum(n), 1e-3)
@@ -175,7 +190,15 @@ lbisg_multi_fit <- function(Y, X, n, designs, lambda, control = list()) {
 # held-out units, summed over categories and weighted by unit size. The fits
 # for each penalty and fold run in parallel on 'cores' cores.
 lbisg_cv_lambda_multi <- function(Y, X, n, designs, grid, folds, seed,
-                                  control = list(), cores = 1) {
+                                  control = list(), cores = 1,
+                                  intercept.penalty = 0) {
+  # Evaluate the inputs before they are sent to the workers of a cluster.
+  force(Y)
+  force(X)
+  force(n)
+  force(designs)
+  force(control)
+  force(intercept.penalty)
   K <- ncol(Y) - 1
   fold <- lbisg_with_seed(
     seed, sample(rep(seq_len(folds), length.out = nrow(Y)))
@@ -187,7 +210,7 @@ lbisg_cv_lambda_multi <- function(Y, X, n, designs, grid, folds, seed,
     theta <- lbisg_multi_fit(
       Y[train, , drop = FALSE], X[train, , drop = FALSE], n[train],
       lapply(designs, function(d) d[train, , drop = FALSE]),
-      tasks$lambda[i], control
+      tasks$lambda[i], control, intercept.penalty
     )
     eta <- lbisg_multi_eta(
       theta, lapply(designs, function(d) d[test, , drop = FALSE]), K
