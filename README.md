@@ -22,7 +22,7 @@ library(wru)
 library(lbisginfer)
 
 # voters: one row per person, with the columns surname, first, state, county,
-# tract, block and precinct
+# tract, block and precinct, and attributes such as age and sex
 pred <- predict_race(
   voters, model = "lBISG", names.to.use = "surname, first",
   lists = list(surname = surname_lists, first = first_name_lists),
@@ -30,14 +30,20 @@ pred <- predict_race(
 )
 
 probs <- lbisg_probs(pred)
-comps <- lbisg_name_components(
-  list(surname = pred$surname, first = pred$first), J = 20
+# Features of individuals: embedded text fields (here first names and
+# surnames; any text column can be added) and attributes that enter
+# directly. A factor such as an age bracket enters as the share of the
+# members of each group in each category. The rows follow those of 'pred'.
+pred$age_bracket <- cut(pred$age, c(17, 34, 64, Inf))
+feats <- lbisg_features(
+  pred, embed = c("first", "surname"),
+  attributes = c("age_bracket", "sex"), J = 20
 )
 
 # precinct_results: columns unit (the precinct) and y (the outcome share)
 # precinct_covariates: column unit, numeric covariates, and county
 fit <- lbisg_ei(
-  probs, unit = pred$precinct, y = precinct_results, components = comps,
+  probs, unit = pred$precinct, y = precinct_results, features = feats,
   covariates = precinct_covariates, cluster = "county"
 )
 fit$estimates
@@ -47,20 +53,21 @@ lbisg_ei_sensitivity(fit, delta = c(0.05, 0.10))
 # model is then multinomial, and the shares of each group sum to one.
 # party_shares: columns unit, dem, rep and npa (a residual category is added)
 fit_party <- lbisg_ei(
-  probs, unit = pred$precinct, y = party_shares, components = comps,
+  probs, unit = pred$precinct, y = party_shares, features = feats,
   covariates = precinct_covariates, cluster = "county"
 )
 ```
 
-`lbisg_probs()` also accepts the object that `wru::lbisg()` returns, whose `posterior` has one column `pred.<group>` for each group. Embedding the names requires the Python setup of `wru`. Alternatively, precomputed embeddings can be passed to `lbisg_name_components()` through the argument `embeddings`, with one row for each distinct cleaned name (see `lbisg_clean_names()`) and the cleaned names as row names. When no unit covariates are available, the argument `covariates` can be omitted, and the model then uses the name covariates only.
+`lbisg_probs()` also accepts the object that `wru::lbisg()` returns, whose `posterior` has one column `pred.<group>` for each group. Embedding the text fields requires the Python setup of `wru`. Alternatively, precomputed embeddings can be passed to `lbisg_features()` through the argument `embeddings`, a named list with one matrix for each embedded field, with one row for each distinct cleaned value (see `lbisg_clean_names()`) and the cleaned values as row names. The features should be determined before the outcome. When no unit covariates are available, the argument `covariates` can be omitted, and the model then uses the own-group covariates only.
 
 ## Functions
 
 | Function | Purpose |
 |---|---|
 | `lbisg_probs()` | Group probabilities from `wru::lbisg()` or `wru::predict_race(model = "lBISG")` |
-| `lbisg_name_components()` | Weighted principal components of the name embeddings, for each name field |
-| `lbisg_group_covariates()` | Averages of the components among the members of each group, standardized and shrunk |
+| `lbisg_features()` | Features of individuals: embedded text fields and other attributes |
+| `lbisg_embed_components()` | Weighted principal components of the embeddings of each text field |
+| `lbisg_group_covariates()` | Averages of the features among the members of each group, standardized and shrunk |
 | `lbisg_ei()` | Logistic estimator under coarsening at random, with standard errors from the influence function |
 | `lbisg_ei_sensitivity()` | Omitted-variable sensitivity bounds and benchmarks |
 

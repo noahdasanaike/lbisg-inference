@@ -2,13 +2,13 @@
 % Please edit documentation in R/ei.R
 \name{lbisg_ei}
 \alias{lbisg_ei}
-\title{Ecological inference with lBISG probabilities and name covariates}
+\title{Ecological inference with lBISG probabilities and own-group covariates}
 \usage{
 lbisg_ei(
   probs,
   unit,
   y,
-  components = NULL,
+  features = NULL,
   covariates = NULL,
   cluster = NULL,
   n = NULL,
@@ -45,10 +45,16 @@ group sum to one, and the last category is the reference. When the shares
 of a unit sum to less than one, a residual category \code{other} is
 added as the reference.}
 
-\item{components}{Name components with one row for each person, as an
-object of class \code{"lbisg_components"} or a matrix (see
-\code{\link{lbisg_name_components}}). With \code{NULL}, the model uses no
-name covariates.}
+\item{features}{Features of individuals with one row for each person,
+usually from \code{\link{lbisg_features}}: the components of embedded
+text fields, such as first names and surnames, and other attributes, such
+as age or sex. Each feature is averaged over the members of each group in
+each unit and enters the model of that group (see
+\code{\link{lbisg_group_covariates}}). With \code{NULL}, the model uses
+no own-group covariates. The features should be determined before the
+outcome. A feature close to the outcome, such as turnout in an earlier
+election for an outcome of turnout, can make the estimates of small
+groups unstable.}
 
 \item{covariates}{Optional unit covariates: a data frame with one row for
 each unit and the unit identifiers as row names or as a column
@@ -121,13 +127,14 @@ An object of class \code{"lbisg_ei"}, a list with
 \description{
 Estimates the rate of an outcome in each group from the outcome shares of
 units, using the individual lBISG probabilities for the composition of each
-unit and the names of the members of each group as covariates. The expected
+unit and the features of the members of each group, such as their names,
+as covariates. The expected
 rate of group \eqn{r} in unit \eqn{g} is
 \deqn{\eta_r(Z_g, q_{gr}) = \Lambda(a_r + F_{gr}^\top d_r), \quad
   F_{gr} = (\Phi_g, q_{gr}),}
 where \eqn{\Lambda} is the logistic function, \eqn{\Phi_g} is a
 tensor-product Sobolev basis of the unit covariates (omitted when there are
-none), and \eqn{q_{gr}} are the own-group name covariates of
+none), and \eqn{q_{gr}} are the own-group covariates of
 \code{\link{lbisg_group_covariates}}. The expected outcome share of unit
 \eqn{g} is \eqn{\gamma_g = \sum_r X_{gr}\eta_r}, where \eqn{X_{gr}} is the
 average probability of group \eqn{r} among the people in unit \eqn{g}. This

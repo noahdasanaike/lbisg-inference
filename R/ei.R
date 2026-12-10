@@ -1,14 +1,15 @@
-#' Ecological inference with lBISG probabilities and name covariates
+#' Ecological inference with lBISG probabilities and own-group covariates
 #'
 #' Estimates the rate of an outcome in each group from the outcome shares of
 #' units, using the individual lBISG probabilities for the composition of each
-#' unit and the names of the members of each group as covariates. The expected
+#' unit and the features of the members of each group, such as their names,
+#' as covariates. The expected
 #' rate of group \eqn{r} in unit \eqn{g} is
 #' \deqn{\eta_r(Z_g, q_{gr}) = \Lambda(a_r + F_{gr}^\top d_r), \quad
 #'   F_{gr} = (\Phi_g, q_{gr}),}
 #' where \eqn{\Lambda} is the logistic function, \eqn{\Phi_g} is a
 #' tensor-product Sobolev basis of the unit covariates (omitted when there are
-#' none), and \eqn{q_{gr}} are the own-group name covariates of
+#' none), and \eqn{q_{gr}} are the own-group covariates of
 #' \code{\link{lbisg_group_covariates}}. The expected outcome share of unit
 #' \eqn{g} is \eqn{\gamma_g = \sum_r X_{gr}\eta_r}, where \eqn{X_{gr}} is the
 #' average probability of group \eqn{r} among the people in unit \eqn{g}. This
@@ -43,10 +44,16 @@
 #'   group sum to one, and the last category is the reference. When the shares
 #'   of a unit sum to less than one, a residual category \code{other} is
 #'   added as the reference.
-#' @param components Name components with one row for each person, as an
-#'   object of class \code{"lbisg_components"} or a matrix (see
-#'   \code{\link{lbisg_name_components}}). With \code{NULL}, the model uses no
-#'   name covariates.
+#' @param features Features of individuals with one row for each person,
+#'   usually from \code{\link{lbisg_features}}: the components of embedded
+#'   text fields, such as first names and surnames, and other attributes, such
+#'   as age or sex. Each feature is averaged over the members of each group in
+#'   each unit and enters the model of that group (see
+#'   \code{\link{lbisg_group_covariates}}). With \code{NULL}, the model uses
+#'   no own-group covariates. The features should be determined before the
+#'   outcome. A feature close to the outcome, such as turnout in an earlier
+#'   election for an outcome of turnout, can make the estimates of small
+#'   groups unstable.
 #' @param covariates Optional unit covariates: a data frame with one row for
 #'   each unit and the unit identifiers as row names or as a column
 #'   \code{unit}. The numeric columns enter the basis.
@@ -103,7 +110,7 @@
 #'   semiparametric estimation of conditional means from aggregate data.
 #'   arXiv:2509.20194.
 #' @export
-lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
+lbisg_ei <- function(probs, unit, y, features = NULL, covariates = NULL,
                      cluster = NULL, n = NULL, basis.terms = 100,
                      lambda = NULL, lambda.grid = 10^(-6:2), folds = 5,
                      shrink = 3, seed = 1, level = 0.95, control = list(),
@@ -162,10 +169,13 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
     clusters <- lbisg_align(cluster, ids, "cluster")
   }
 
-  ## Own-group name covariates
+  ## Own-group covariates: averages of the features of individuals
   Q <- NULL
-  if (!is.null(components)) {
-    Q <- lbisg_group_covariates(probs, components, unit, shrink = shrink)
+  if (!is.null(features)) {
+    if (nrow(lbisg_feature_matrix(features)) != nrow(probs)) {
+      stop("'features' requires one row for each person.")
+    }
+    Q <- lbisg_group_covariates(probs, features, unit, shrink = shrink)
     Q <- lapply(Q, function(q) lbisg_drop_constant(q[ids, , drop = FALSE]))
   }
   features <- lapply(groups, function(r) {

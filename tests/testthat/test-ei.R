@@ -70,7 +70,7 @@ test_that("lbisg_probs reads the columns of wru and normalizes them", {
 
 test_that("name components use supplied embeddings and are standardized", {
   s <- simulate_units(G = 60)
-  comps <- lbisg_name_components(list(surname = s$names), J = 3,
+  comps <- lbisg_embed_components(list(surname = s$names), J = 3,
                                  embeddings = list(surname = s$emb))
   expect_equal(dim(comps$scores), c(length(s$names), 3L))
   expect_equal(unname(round(colMeans(comps$scores), 8)), rep(0, 3))
@@ -104,14 +104,14 @@ test_that("the estimator recovers constant group rates with known composition", 
 
 test_that("lbisg_ei and lbisg_ei_sensitivity run on simulated data", {
   s <- simulate_units(G = 300, confounded = TRUE)
-  comps <- lbisg_name_components(list(surname = s$names), J = 4,
+  comps <- lbisg_embed_components(list(surname = s$names), J = 4,
                                  embeddings = list(surname = s$emb))
   with_names <- lbisg_ei(
-    s$probs, s$unit, s$y, components = comps, covariates = s$covariates,
+    s$probs, s$unit, s$y, features = comps, covariates = s$covariates,
     cluster = "county", lambda.grid = c(1e-5, 1e-3)
   )
   without_names <- lbisg_ei(
-    s$probs, s$unit, s$y, components = NULL, covariates = s$covariates,
+    s$probs, s$unit, s$y, features = NULL, covariates = s$covariates,
     cluster = "county", lambda.grid = c(1e-5, 1e-3)
   )
   est <- with_names$estimates
@@ -121,7 +121,7 @@ test_that("lbisg_ei and lbisg_ei_sensitivity run on simulated data", {
             mean(abs(without_names$estimates$estimate - s$truth)) + 0.02)
 
   sens <- lbisg_ei_sensitivity(with_names, delta = 0.05)
-  expect_true(all(c("S", "RV.0.05", "Cg2.names", "bound.names") %in%
+  expect_true(all(c("S", "RV.0.05", "Cg2.features", "bound.features") %in%
                     names(sens)))
 })
 
@@ -159,4 +159,52 @@ test_that("a zero intercept penalty leaves the fit unchanged", {
                                        lambda = 1e-3, intercept.penalty = 1)
   spread <- function(e) diff(range(e$estimates$estimate))
   expect_lt(spread(shrunk), spread(a))
+})
+
+
+test_that("attributes are averaged within groups and enter the model", {
+  set.seed(6)
+  people <- 4000
+  probs <- matrix(stats::runif(people * 2), people, 2)
+  probs <- probs / rowSums(probs)
+  colnames(probs) <- c("a", "b")
+  unit <- sample(sprintf("u%03d", 1:80), people, replace = TRUE)
+  attrs <- data.frame(age = stats::rnorm(people, 50, 15),
+                      sex = sample(c("f", "m"), people, replace = TRUE))
+  attrs$age[1:50] <- NA
+  q <- lbisg_group_covariates(probs, attrs, unit)
+  expect_equal(colnames(q$a), c("age", "sexm"))
+  expect_false(anyNA(q$a))
+  # without shrinkage, the weighted mean of the raw average is recovered
+  raw <- lbisg_group_covariates(probs, attrs[, "age", drop = FALSE], unit,
+                                shrink = 0)
+  expect_equal(sum(raw$a * rowsum(probs[, "a"], unit)), 0, tolerance = 1e-8)
+
+  y <- tapply(stats::rbinom(people, 1, 0.4), unit, mean)
+  feats <- lbisg_features(attrs, attributes = c("age", "sex"))
+  expect_s3_class(feats, "lbisg_features")
+  fit <- lbisg_ei(probs, unit, y, features = feats, lambda = 1e-3)
+  expect_equal(ncol(fit$covariates$Q$a), 2)
+  expect_error(lbisg_ei(probs, unit, y, features = attrs[1:10, ]),
+               "one row for each person")
+})
+
+
+test_that("lbisg_features combines embedded text and attributes", {
+  set.seed(7)
+  people <- 300
+  pool <- c("ALPHA", "BETA", "GAMMA", "DELTA", "EPSILON", "ZETA")
+  emb <- matrix(stats::rnorm(length(pool) * 8), length(pool), 8,
+                dimnames = list(pool, NULL))
+  d <- data.frame(first = sample(pool, people, replace = TRUE),
+                  occupation = sample(tolower(pool), people, replace = TRUE),
+                  age = stats::runif(people, 18, 90),
+                  bracket = cut(stats::runif(people), c(0, 0.3, 0.7, 1)))
+  feats <- lbisg_features(d, embed = c("first", "occupation"),
+                          attributes = c("age", "bracket"), J = 2,
+                          embeddings = list(first = emb, occupation = emb))
+  expect_equal(nrow(feats$scores), people)
+  expect_equal(ncol(feats$scores), 2 + 2 + 1 + 2)
+  expect_equal(feats$attributes, c("age", "bracket(0.3,0.7]", "bracket(0.7,1]"))
+  expect_error(lbisg_features(d, embed = "missing"), "not found")
 })

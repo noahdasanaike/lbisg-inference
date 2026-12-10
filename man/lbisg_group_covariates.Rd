@@ -2,16 +2,21 @@
 % Please edit documentation in R/covariates.R
 \name{lbisg_group_covariates}
 \alias{lbisg_group_covariates}
-\title{Own-group name covariates}
+\title{Own-group covariates}
 \usage{
-lbisg_group_covariates(probs, components, unit, shrink = 3)
+lbisg_group_covariates(probs, features, unit, shrink = 3)
 }
 \arguments{
 \item{probs}{Matrix of group probabilities with one row for each person, for
 instance from \code{\link{lbisg_probs}}.}
 
-\item{components}{Matrix of name components with one row for each person,
-or an object of class \code{"lbisg_components"}.}
+\item{features}{Features with one row for each person: an object of class
+\code{"lbisg_features"} (see \code{\link{lbisg_features}}) or
+\code{"lbisg_components"}, a numeric matrix, or a data frame, whose
+factor, character and logical columns are converted to indicators of
+their categories. A missing value is left out of the average of its
+column, and a unit without any observed value of a column receives the
+average of that column.}
 
 \item{unit}{Vector of unit identifiers with one element for each person.}
 
@@ -23,10 +28,12 @@ A named list with one matrix for each group. Each matrix has one row
   \code{levels(factor(unit))}.
 }
 \description{
-For each unit and group, averages the name components over the people in
+For each unit and group, averages the features of individuals (the
+components of embedded names and any other attributes) over the people in
 the unit, weighting each person by the probability of belonging to the
-group. Each coordinate of the average is then standardized across units,
-weighting each unit by the expected number of members of the group,
+group. Each coordinate of the
+average is then standardized across units, weighting each unit by the
+expected number of members of the group,
 \eqn{N_{gr}}, and multiplied by \eqn{N_{gr}/(N_{gr} + s)}. This factor
 shrinks the covariates of units with few expected members of the group
 towards zero.

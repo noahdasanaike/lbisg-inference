@@ -20,19 +20,20 @@
 #' @param delta Thresholds for the bias, on the scale of the rates (for
 #'   instance 0.05 for five percentage points), at which the robustness values
 #'   are computed.
-#' @param benchmark If \code{TRUE} and the fit includes name covariates, the
-#'   name covariates are treated as the omitted confounder. The model is then
-#'   refit without them, and the function reports the implied values of
-#'   \eqn{C_\gamma^2} and \eqn{C_\omega^2}, the worst-case bias of the
-#'   estimate for a confounder as strong as the names, and the change in the
-#'   estimate when the names are omitted. A benchmark does not bound the bias
+#' @param benchmark If \code{TRUE} and the fit includes own-group covariates,
+#'   these covariates (all averaged features of individuals) are treated as
+#'   the omitted confounder. The model is then refit without them, and the
+#'   function reports the implied values of \eqn{C_\gamma^2} and
+#'   \eqn{C_\omega^2}, the worst-case bias of the estimate for a confounder as
+#'   strong as these covariates, and the change in the estimate when they are
+#'   omitted. A benchmark does not bound the bias
 #'   from the actual omitted confounder without further assumptions.
 #' @return A data frame with one row for each group, with the estimate,
 #'   \code{S}, the robustness value for each value of \code{delta} (the common
 #'   value of \eqn{C_\gamma^2} and of \eqn{1 - R^2_\omega} at which the
 #'   worst-case bias, with \eqn{\rho = 1}, equals \code{delta}) and, with
-#'   \code{benchmark}, the columns \code{Cg2.names}, \code{Cw2.names},
-#'   \code{bound.names} and \code{change.names}.
+#'   \code{benchmark}, the columns \code{Cg2.features}, \code{Cw2.features},
+#'   \code{bound.features} and \code{change.features}.
 #' @references McCartan, C. and S. Kuriwaki (2025). Identification and
 #'   semiparametric estimation of conditional means from aggregate data.
 #'   arXiv:2509.20194.
@@ -72,10 +73,10 @@ lbisg_ei_sensitivity <- function(fit, delta = c(0.05, 0.10),
     )
     reduced_resid_var <- mean((reduced$Y - reduced$gamma)^2)
     reduced_weight_var <- colMeans(reduced$omega^2)
-    out$Cg2.names <- pmax(0, 1 - resid_var / reduced_resid_var)
-    out$Cw2.names <- pmax(0, weight_var / reduced_weight_var - 1)
-    out$bound.names <- S * sqrt(out$Cg2.names * out$Cw2.names)
-    out$change.names <- fit$estimates$estimate - reduced$estimates$estimate
+    out$Cg2.features <- pmax(0, 1 - resid_var / reduced_resid_var)
+    out$Cw2.features <- pmax(0, weight_var / reduced_weight_var - 1)
+    out$bound.features <- S * sqrt(out$Cg2.features * out$Cw2.features)
+    out$change.features <- fit$estimates$estimate - reduced$estimates$estimate
   }
   out
 }

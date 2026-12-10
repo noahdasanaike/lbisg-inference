@@ -13,12 +13,13 @@ lbisg_ei_sensitivity(fit, delta = c(0.05, 0.1), benchmark = TRUE)
 instance 0.05 for five percentage points), at which the robustness values
 are computed.}
 
-\item{benchmark}{If \code{TRUE} and the fit includes name covariates, the
-name covariates are treated as the omitted confounder. The model is then
-refit without them, and the function reports the implied values of
-\eqn{C_\gamma^2} and \eqn{C_\omega^2}, the worst-case bias of the
-estimate for a confounder as strong as the names, and the change in the
-estimate when the names are omitted. A benchmark does not bound the bias
+\item{benchmark}{If \code{TRUE} and the fit includes own-group covariates,
+these covariates (all averaged features of individuals) are treated as
+the omitted confounder. The model is then refit without them, and the
+function reports the implied values of \eqn{C_\gamma^2} and
+\eqn{C_\omega^2}, the worst-case bias of the estimate for a confounder as
+strong as these covariates, and the change in the estimate when they are
+omitted. A benchmark does not bound the bias
 from the actual omitted confounder without further assumptions.}
 }
 \value{
@@ -26,8 +27,8 @@ A data frame with one row for each group, with the estimate,
   \code{S}, the robustness value for each value of \code{delta} (the common
   value of \eqn{C_\gamma^2} and of \eqn{1 - R^2_\omega} at which the
   worst-case bias, with \eqn{\rho = 1}, equals \code{delta}) and, with
-  \code{benchmark}, the columns \code{Cg2.names}, \code{Cw2.names},
-  \code{bound.names} and \code{change.names}.
+  \code{benchmark}, the columns \code{Cg2.features}, \code{Cw2.features},
+  \code{bound.features} and \code{change.features}.
 }
 \description{
 Bounds the bias that an omitted confounder \eqn{U_g} would introduce if
