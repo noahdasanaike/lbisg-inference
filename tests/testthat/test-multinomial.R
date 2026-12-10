@@ -15,22 +15,23 @@ test_that("the multinomial gradient matches a numerical derivative", {
   K <- 2
   p <- 2
   w <- u$n / sum(u$n)
+  designs <- lapply(u$features, function(f) cbind(1, f))
   objective <- function(theta) {
     gamma <- lbisginfer:::lbisg_multi_gamma(
-      lbisginfer:::lbisg_multi_eta(theta, u$features, K), u$X
+      lbisginfer:::lbisg_multi_eta(theta, designs, K), u$X
     )
     -sum(w * rowSums(Y * log(gamma)))
   }
   theta <- stats::rnorm(3 * K * (p + 1), sd = 0.3)
   # the analytic gradient of lbisg_multi_fit with lambda = 0
-  eta <- lbisginfer:::lbisg_multi_eta(theta, u$features, K)
+  eta <- lbisginfer:::lbisg_multi_eta(theta, designs, K)
   gamma <- lbisginfer:::lbisg_multi_gamma(eta, u$X)
   g_gamma <- -w * Y / gamma
   analytic <- array(0, c(p + 1, K, 3))
   for (r in 1:3) {
     g_eta <- u$X[, r] * g_gamma
     total <- rowSums(g_eta * eta[, r, ])
-    design <- cbind(1, u$features[[r]])
+    design <- designs[[r]]
     for (k in 1:K) {
       analytic[, k, r] <- crossprod(design, eta[, r, k] * (g_eta[, k] - total))
     }
@@ -71,4 +72,18 @@ test_that("with one free category the multinomial model equals the binary", {
   first <- multi$estimates[multi$estimates$category == "y", ]
   expect_equal(first$estimate, binary$estimates$estimate, tolerance = 1e-5)
   expect_equal(first$se, binary$estimates$se, tolerance = 1e-4)
+})
+
+
+test_that("parallel cross-validation chooses the same penalty as serial", {
+  skip_on_cran()
+  skip_if_not_installed("lbisginfer")
+  u <- make_units(G = 120)
+  y <- as.numeric(u$X %*% c(0.3, 0.6, 0.45)) +
+    stats::rnorm(nrow(u$X), sd = 0.02)
+  grid <- c(1e-4, 1e-2)
+  serial <- lbisginfer:::lbisg_cv_lambda(y, u$X, u$n, u$features, grid, 3, 1)
+  parallel <- lbisginfer:::lbisg_cv_lambda(y, u$X, u$n, u$features, grid, 3,
+                                           1, cores = 2)
+  expect_equal(parallel, serial)
 })

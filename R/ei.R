@@ -58,12 +58,24 @@
 #' @param basis.terms Number of terms of the tensor-product Sobolev basis of
 #'   the unit covariates (\code{bases::b_tpsob}).
 #' @param lambda Ridge penalty. With \code{NULL}, the penalty is chosen by
-#'   cross-validation from \code{lambda.grid}.
+#'   cross-validation from \code{lambda.grid}, which requires one fit for each
+#'   candidate penalty and fold. Supplying a penalty, for instance one chosen
+#'   by cross-validation for a similar outcome, replaces these fits with a
+#'   single fit.
 #' @param lambda.grid Candidate penalties.
 #' @param folds Number of folds of units for the cross-validation.
 #' @param shrink Shrinkage constant of \code{\link{lbisg_group_covariates}}.
 #' @param seed Seed for the assignment of units to folds.
 #' @param level Confidence level of the intervals.
+#' @param control Options of the optimizer \code{stats::optim} (method
+#'   \code{"L-BFGS-B"}): \code{maxit}, \code{factr} and \code{pgtol}. The
+#'   default \code{factr} of 10 stops the optimizer close to machine
+#'   precision. A larger value, such as the default of \code{optim} (1e7),
+#'   is faster but can stop the optimizer early along the flat directions of
+#'   the objective for small groups, which moves their estimates.
+#' @param cores Number of cores for the cross-validation fits. Forked
+#'   processes are used where available, and a socket cluster on Windows,
+#'   where the package must be installed for the workers to load it.
 #' @return An object of class \code{"lbisg_ei"}, a list with
 #'   \code{estimates} (a data frame with the plug-in estimate, the one-step
 #'   estimate, the standard errors and the confidence interval of each group),
@@ -77,7 +89,8 @@
 lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
                      cluster = NULL, n = NULL, basis.terms = 100,
                      lambda = NULL, lambda.grid = 10^(-6:-1), folds = 5,
-                     shrink = 3, seed = 1, level = 0.95) {
+                     shrink = 3, seed = 1, level = 0.95, control = list(),
+                     cores = 1) {
   if (is.matrix(probs) && !any(grepl("^pred\\.", colnames(probs)))) {
     if (is.null(colnames(probs))) {
       stop("A probability matrix requires the groups as column names.")
@@ -150,7 +163,7 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
     features = lapply(features, function(f) f[keep, , drop = FALSE]),
     lambda = lambda, lambda.grid = lambda.grid, folds = folds, seed = seed,
     cluster = if (!is.null(clusters)) clusters[keep] else NULL,
-    level = level
+    level = level, control = control, cores = cores
   )
   fit$multinomial <- multinomial
   fit$units <- data.frame(unit = ids[keep], n = size[keep],
@@ -162,7 +175,8 @@ lbisg_ei <- function(probs, unit, y, components = NULL, covariates = NULL,
   )
   fit$settings <- list(lambda.grid = lambda.grid, folds = folds, seed = seed,
                        level = level,
-                       cluster = if (!is.null(clusters)) clusters[keep])
+                       cluster = if (!is.null(clusters)) clusters[keep],
+                       control = control, cores = cores)
   fit$call <- match.call()
   class(fit) <- "lbisg_ei"
   fit
@@ -184,7 +198,8 @@ print.lbisg_ei <- function(x, ...) {
 # influence scores and the Riesz weights.
 lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
                           lambda.grid = 10^(-6:-1), folds = 5, seed = 1,
-                          cluster = NULL, level = 0.95) {
+                          cluster = NULL, level = 0.95, control = list(),
+                          cores = 1) {
   m <- length(Y)
   R <- ncol(X)
   groups <- colnames(X)
@@ -192,10 +207,11 @@ lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
     if (ncol(features[[1]]) == 0) {
       lambda <- 0
     } else {
-      lambda <- lbisg_cv_lambda(Y, X, n, features, lambda.grid, folds, seed)
+      lambda <- lbisg_cv_lambda(Y, X, n, features, lambda.grid, folds, seed,
+                                control, cores)
     }
   }
-  theta <- lbisg_logit_fit(Y, X, n, features, lambda)
+  theta <- lbisg_logit_fit(Y, X, n, features, lambda, control = control)
   eta <- lbisg_logit_eta(theta, features)
   colnames(eta) <- groups
   gamma <- pmin(pmax(rowSums(X * eta), 1e-9), 1 - 1e-9)
@@ -247,15 +263,21 @@ lbisg_ei_core <- function(Y, X, n, features, lambda = NULL,
 # log-likelihood weighted by unit size, with ridge penalty 'lambda' on the
 # slopes. The intercepts are not penalized. 'start' optionally gives the
 # starting coefficients (intercepts first, then the slopes of each group).
-lbisg_logit_fit <- function(Y, X, n, features, lambda, start = NULL) {
+lbisg_logit_fit <- function(Y, X, n, features, lambda, start = NULL,
+                            control = list()) {
   R <- ncol(X)
   p <- ncol(features[[1]])
   w <- n / sum(n)
   y <- pmin(pmax(Y, 1e-5), 1 - 1e-5)
   slopes <- function(theta) matrix(theta[-seq_len(R)], p, R)
+  cache <- new.env(parent = emptyenv())
   fitted <- function(theta) {
-    eta <- lbisg_logit_eta(theta, features)
-    list(eta = eta, mu = pmin(pmax(rowSums(X * eta), 1e-9), 1 - 1e-9))
+    if (!identical(theta, cache$theta)) {
+      cache$theta <- theta
+      cache$eta <- lbisg_logit_eta(theta, features)
+      cache$mu <- pmin(pmax(rowSums(X * cache$eta), 1e-9), 1 - 1e-9)
+    }
+    cache
   }
   objective <- function(theta) {
     f <- fitted(theta)
@@ -279,11 +301,8 @@ lbisg_logit_fit <- function(Y, X, n, features, lambda, start = NULL) {
     a0 <- stats::qlogis(min(max(stats::weighted.mean(Y, n), 0.01), 0.99))
     start <- c(rep(a0, R), rep(0, R * p))
   }
-  opt <- stats::optim(
-    start, objective, gradient,
-    method = "L-BFGS-B",
-    control = list(maxit = 20000, factr = 10, pgtol = 1e-9)
-  )
+  opt <- stats::optim(start, objective, gradient, method = "L-BFGS-B",
+                      control = lbisg_optim_control(control))
   opt$par
 }
 
@@ -306,26 +325,29 @@ lbisg_logit_eta <- function(theta, features) {
 
 
 # Penalty with the smallest squared error of the predicted outcome shares in
-# held-out units, weighted by unit size.
-lbisg_cv_lambda <- function(Y, X, n, features, grid, folds, seed) {
+# held-out units, weighted by unit size. The fits for each penalty and fold
+# run in parallel on 'cores' cores.
+lbisg_cv_lambda <- function(Y, X, n, features, grid, folds, seed,
+                            control = list(), cores = 1) {
   fold <- lbisg_with_seed(
     seed, sample(rep(seq_len(folds), length.out = length(Y)))
   )
-  error <- vapply(grid, function(lambda) {
-    sum(vapply(seq_len(folds), function(j) {
-      train <- fold != j
-      test <- !train
-      theta <- lbisg_logit_fit(
-        Y[train], X[train, , drop = FALSE], n[train],
-        lapply(features, function(f) f[train, , drop = FALSE]), lambda
-      )
-      eta <- lbisg_logit_eta(
-        theta, lapply(features, function(f) f[test, , drop = FALSE])
-      )
-      sum(n[test] * (Y[test] - rowSums(X[test, , drop = FALSE] * eta))^2)
-    }, numeric(1)))
-  }, numeric(1))
-  grid[which.min(error)]
+  tasks <- expand.grid(lambda = grid, fold = seq_len(folds))
+  error <- lbisg_parallel_map(seq_len(nrow(tasks)), function(i) {
+    train <- fold != tasks$fold[i]
+    test <- !train
+    theta <- lbisg_logit_fit(
+      Y[train], X[train, , drop = FALSE], n[train],
+      lapply(features, function(f) f[train, , drop = FALSE]),
+      tasks$lambda[i], control = control
+    )
+    eta <- lbisg_logit_eta(
+      theta, lapply(features, function(f) f[test, , drop = FALSE])
+    )
+    sum(n[test] * (Y[test] - rowSums(X[test, , drop = FALSE] * eta))^2)
+  }, cores)
+  total <- tapply(unlist(error), tasks$lambda, sum)
+  as.numeric(names(total)[which.min(total)])
 }
 
 

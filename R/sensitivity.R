@@ -66,7 +66,8 @@ lbisg_ei_sensitivity <- function(fit, delta = c(0.05, 0.10),
     reduced <- lbisg_ei_core(
       fit$Y, fit$X, fit$n, reduced_features, lambda = NULL,
       lambda.grid = st$lambda.grid, folds = st$folds, seed = st$seed,
-      cluster = st$cluster, level = st$level
+      cluster = st$cluster, level = st$level, control = st$control,
+      cores = st$cores
     )
     reduced_resid_var <- mean((reduced$Y - reduced$gamma)^2)
     reduced_weight_var <- colMeans(reduced$omega^2)

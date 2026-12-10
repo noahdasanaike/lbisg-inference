@@ -18,7 +18,9 @@ lbisg_ei(
   folds = 5,
   shrink = 3,
   seed = 1,
-  level = 0.95
+  level = 0.95,
+  control = list(),
+  cores = 1
 )
 }
 \arguments{
@@ -61,7 +63,10 @@ By default, the number of rows of \code{probs} in each unit.}
 the unit covariates (\code{bases::b_tpsob}).}
 
 \item{lambda}{Ridge penalty. With \code{NULL}, the penalty is chosen by
-cross-validation from \code{lambda.grid}.}
+cross-validation from \code{lambda.grid}, which requires one fit for each
+candidate penalty and fold. Supplying a penalty, for instance one chosen
+by cross-validation for a similar outcome, replaces these fits with a
+single fit.}
 
 \item{lambda.grid}{Candidate penalties.}
 
@@ -72,6 +77,17 @@ cross-validation from \code{lambda.grid}.}
 \item{seed}{Seed for the assignment of units to folds.}
 
 \item{level}{Confidence level of the intervals.}
+
+\item{control}{Options of the optimizer \code{stats::optim} (method
+\code{"L-BFGS-B"}): \code{maxit}, \code{factr} and \code{pgtol}. The
+default \code{factr} of 10 stops the optimizer close to machine
+precision. A larger value, such as the default of \code{optim} (1e7),
+is faster but can stop the optimizer early along the flat directions of
+the objective for small groups, which moves their estimates.}
+
+\item{cores}{Number of cores for the cross-validation fits. Forked
+processes are used where available, and a socket cluster on Windows,
+where the package must be installed for the workers to load it.}
 }
 \value{
 An object of class \code{"lbisg_ei"}, a list with

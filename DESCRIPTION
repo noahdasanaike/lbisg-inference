@@ -20,6 +20,7 @@ Encoding: UTF-8
 Depends: R (>= 4.1)
 Imports:
     bases,
+    parallel,
     stats,
     utils
 Suggests:
